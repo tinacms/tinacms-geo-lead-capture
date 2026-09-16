@@ -51,7 +51,11 @@ export default async function handler(req, res) {
     const { res: pageRes, finalUrl } = await safeFetch(target);
     const contentType = pageRes.headers.get('content-type') ?? '';
     if (!pageRes.ok) {
-      return json(res, 422, { error: `The page returned HTTP ${pageRes.status}.` });
+      const error =
+        pageRes.status === 403
+          ? 'This site blocked our analyzer. If you own it, allow TinaAiReadinessBot in your firewall or bot protection, then try again.'
+          : `The page returned HTTP ${pageRes.status}.`;
+      return json(res, 422, { error });
     }
     if (!/html/i.test(contentType)) {
       return json(res, 422, { error: 'That URL did not return an HTML page.' });
