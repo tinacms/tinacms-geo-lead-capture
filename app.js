@@ -1,6 +1,8 @@
 // Vanilla renderer for the AI Search Readiness tool. No framework, no build.
 // All text taken from the analyzed page is escaped before it touches innerHTML.
 
+import { leadOutcome } from './lead-outcome.mjs';
+
 const $ = (sel) => document.querySelector(sel);
 
 const esc = (s) =>
@@ -601,6 +603,9 @@ const whenTurnstile = (fn) => {
   }
 };
 
+const unsentNotice =
+  '<p class="unsent-notice" role="alert">We couldn’t email your report, but here it is in full.</p>';
+
 const wireLeadForm = (report) => {
   const form = $('#lead-form');
   if (!form) {
@@ -610,16 +615,36 @@ const wireLeadForm = (report) => {
   // normally waiting by the time anyone finishes typing an email.
   let token = '';
   let widgetId = null;
+  let checkFailed = false;
+  let rejections = 0;
+  const btn = $('#lead-btn');
+  const errEl = $('#lead-error');
+  const reopen = (message) => {
+    showError(errEl, message);
+    btn.disabled = false;
+    btn.textContent = 'Email me the full report';
+    // Tokens are single-use, so another attempt needs a fresh challenge.
+    token = '';
+    checkFailed = false;
+    window.turnstile.reset(widgetId);
+  };
+  const unlock = ({ sent }) => {
+    $('#gate-slot').innerHTML = (sent ? '' : unsentNotice) + fullReport(report);
+    wireAccordion();
+    revealAll();
+  };
   whenTurnstile(() => {
     widgetId = window.turnstile.render('#turnstile-slot', {
       sitekey: TURNSTILE_SITE_KEY,
       callback: (t) => {
         token = t;
+        checkFailed = false;
       },
       // Tokens are single-use and expire after five minutes; clearing on both
       // means a stale one is never sent.
       'error-callback': () => {
         token = '';
+        checkFailed = true;
       },
       'expired-callback': () => {
         token = '';
@@ -630,7 +655,6 @@ const wireLeadForm = (report) => {
     e.preventDefault();
     const email = $('#lead-email').value.trim();
     const phone = $('#lead-phone').value.trim();
-    const errEl = $('#lead-error');
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       showError(errEl, 'That email doesn’t look right. Check for a typo and try again.');
       return;
@@ -639,10 +663,22 @@ const wireLeadForm = (report) => {
       showError(errEl, 'That phone number looks too short. Include your area code.');
       return;
     }
+    // An ad blocker or a Turnstile fault can't be fixed by the visitor, so they
+    // still get the report, along with the news that it wasn't emailed.
+    if (widgetId === null || checkFailed) {
+      console.error('Lead not sent: the Turnstile check was unavailable.');
+      unlock({ sent: false });
+      return;
+    }
+    if (!token) {
+      showError(errEl, 'Please complete the “Verify you are human” check, then try again.');
+      return;
+    }
     clearError(errEl);
-    const btn = $('#lead-btn');
     btn.disabled = true;
     btn.textContent = 'Sending…';
+    let status = 0;
+    let message = '';
     try {
       const res = await fetch('/geo/api/lead', {
         method: 'POST',
@@ -659,32 +695,28 @@ const wireLeadForm = (report) => {
           turnstileToken: token,
         }),
       });
-      // The firewall's 429 is the one failure worth keeping the gate open for:
-      // it is temporary and retrying works. Every other failure still falls
-      // through and reveals the report, because none of them are the user's
-      // problem. Note this response comes from the edge, so it is not our JSON.
-      if (res.status === 429) {
-        showError(errEl, 'Too many requests, please wait before resubmitting.');
-        btn.disabled = false;
-        btn.textContent = 'Email me the full report';
-        if (widgetId !== null) {
-          window.turnstile.reset(widgetId);
-          token = '';
-        }
-        return;
+      status = res.status;
+      // Only our own 400s are sure to be JSON: a firewall 429 comes from the edge.
+      if (status === 400) {
+        rejections += 1;
+        message = (await res.json()).error;
       }
-    } catch {
-      // Never hold the report hostage to the CRM.
+    } catch (err) {
+      console.error('Lead request failed:', err);
     }
-    // Single-use token: if this form is ever submitted twice, the second one
-    // needs a fresh challenge.
-    if (widgetId !== null) {
-      window.turnstile.reset(widgetId);
-      token = '';
+    const outcome = leadOutcome(status, rejections);
+    if (outcome === 'rate-limited') {
+      reopen('Too many requests, please wait before resubmitting.');
+      return;
     }
-    $('#gate-slot').innerHTML = fullReport(report);
-    wireAccordion();
-    revealAll();
+    if (outcome === 'retry') {
+      reopen(message || 'We couldn’t verify that request. Please try again.');
+      return;
+    }
+    if (outcome === 'unsent') {
+      console.error(`Lead not sent: /geo/api/lead returned ${status}.`);
+    }
+    unlock({ sent: outcome === 'sent' });
   });
 };
 

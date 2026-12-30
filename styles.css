@@ -1509,6 +1509,17 @@ footer.site {
   margin-top: 0.6rem;
 }
 
+.unsent-notice {
+  margin-bottom: 1.5rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: #b42318;
+  font-size: 0.95rem;
+  text-align: center;
+}
+
 .cta-llama-outline {
   flex-shrink: 0;
   width: clamp(120px, 17vw, 165px);
